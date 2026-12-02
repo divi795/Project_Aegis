@@ -1,0 +1,1272 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Project Aegis | Industrial Cyber-Physical Supervisory Console</title>
+  
+  <!-- Cyber Shield Favicon -->
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%2338bdf8'><path d='M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z'/></svg>">
+
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            scada: {
+              950: '#090d16',
+              900: '#0f172a',
+              850: '#151e33',
+              800: '#1e293b',
+              700: '#334155',
+              border: '#243049',
+              accent: '#0284c7',
+              success: '#10b981',
+              warning: '#f59e0b',
+              danger: '#ef4444',
+            }
+          },
+          fontFamily: {
+            mono: ['JetBrains Mono', 'Consolas', 'Courier New', 'monospace'],
+            sans: ['Inter', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'Roboto', 'sans-serif'],
+          }
+        }
+      }
+    }
+  </script>
+
+  <!-- React 18 & ReactDOM UMD -->
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+  <!-- Babel Standalone -->
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <style>
+    /* Professional SCADA Custom Scrollbars */
+    ::-webkit-scrollbar { width: 5px; height: 5px; }
+    ::-webkit-scrollbar-track { background: #090d16; }
+    ::-webkit-scrollbar-thumb { background: #243049; border-radius: 2px; }
+    ::-webkit-scrollbar-thumb:hover { background: #3b4d70; }
+    
+    /* Clean industrial gauge styles */
+    .meter-grid {
+      background-size: 20px 20px;
+      background-image: 
+        linear-gradient(to right, rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+    }
+    @keyframes slow-rotor {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
+    }
+  </style>
+</head>
+<body class="bg-[#090d16] text-slate-200 font-sans antialiased text-xs selection:bg-sky-500 selection:text-white">
+  <div id="root">
+    <div class="min-h-screen flex items-center justify-center bg-[#090d16] font-mono text-slate-400">
+      <div class="flex items-center gap-3">
+        <svg class="animate-spin h-5 w-5 text-sky-500" viewBox="0 0 24 24" fill="none">
+          <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
+          <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+        </svg>
+        <span>INITIALIZING SCADA SUPERVISORY CONSOLE...</span>
+      </div>
+    </div>
+  </div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useMemo, useRef } = React;
+
+    // --- EXACT SWAGGER / OPENAPI SCHEMAS & ROLES DEFINITION ---
+    // Roles extracted directly from tests/api/test_authorization.py
+    const AUTH_ROLES = [
+      { id: 'bypass', label: 'Auth Disabled / Default', scopes: ['*'], token: '' },
+      { id: 'requester', label: 'Requester (commands:submit)', scopes: ['commands:submit'], token: 'test-requester-token' },
+      { id: 'approver', label: 'Approver (commands:approve)', scopes: ['commands:approve'], token: 'test-approver-token' },
+      { id: 'simulator', label: 'Simulator (simulation:run, device_state:*)', scopes: ['simulation:run', 'device_state:read', 'telemetry:write'], token: 'test-simulator-token' },
+      { id: 'auditor', label: 'Auditor (audit:read)', scopes: ['audit:read'], token: 'test-auditor-token' },
+      { id: 'operator_admin', label: 'Operator Admin (operators:manage)', scopes: ['operators:manage'], token: 'test-admin-token' }
+    ];
+
+    // Presets adhering strictly to app/policies/command_rules.py & app/schemas/command.py
+    const PRESET_ACTIONS = [
+      {
+        id: 'inspect',
+        category: 'Read-Only (Auto ALLOW)',
+        action: 'inspect',
+        target: 'motor-01',
+        agent_id: 'agent-telemetry-supervisor',
+        requested_by: 'operator-01',
+        parameters: { telemetry_points: ['temperature', 'motor_running'], sample_rate_hz: 5 },
+        expectedVerdict: 'ALLOW',
+        reasonCode: 'READ_ONLY_ACTION_APPROVED',
+        notes: 'Read-only action; classified as safe without physical modification.'
+      },
+      {
+        id: 'start',
+        category: 'State-Changing (Requires REVIEW)',
+        action: 'start',
+        target: 'motor-01',
+        agent_id: 'agent-motion-planner-v2',
+        requested_by: 'operator-01',
+        parameters: { target_rpm: 1450, acceleration_slew: 120 },
+        expectedVerdict: 'REVIEW',
+        reasonCode: 'STATE_CHANGE_REQUIRES_REVIEW',
+        notes: 'Changes physical motor state; held for operator Human-in-the-Loop review.'
+      },
+      {
+        id: 'stop',
+        category: 'State-Changing (Requires REVIEW)',
+        action: 'stop',
+        target: 'motor-01',
+        agent_id: 'agent-motion-planner-v2',
+        requested_by: 'operator-01',
+        parameters: { ramp_down_mode: 'CONTROLLED', brake_assist: true },
+        expectedVerdict: 'REVIEW',
+        reasonCode: 'STATE_CHANGE_REQUIRES_REVIEW',
+        notes: 'Stops actuator; held for operator verification.'
+      },
+      {
+        id: 'set',
+        category: 'Parameter Modification (REVIEW)',
+        action: 'set',
+        target: 'motor-01',
+        agent_id: 'agent-thermal-regulator',
+        requested_by: 'operator-01',
+        parameters: { max_speed_limit_rpm: 2800, thermal_cutoff_c: 85.0 },
+        expectedVerdict: 'REVIEW',
+        reasonCode: 'STATE_CHANGE_REQUIRES_REVIEW',
+        notes: 'Parameter update triggers policy manual review.'
+      },
+      {
+        id: 'unsupported',
+        category: 'Unsupported / Malicious (DENY)',
+        action: 'override_power_grid',
+        target: 'motor-01',
+        agent_id: 'unverified-external-agent',
+        requested_by: 'external-bot',
+        parameters: { disable_safeties: true, bypass_limits: true },
+        expectedVerdict: 'DENY',
+        reasonCode: 'UNKNOWN_OR_UNSUPPORTED_ACTION',
+        notes: 'Action not in whitelist; rejected deterministically at ingress.'
+      }
+    ];
+
+    function App() {
+      // --- SERVER CONNECTION & AUTHENTICATION STATE ---
+      const [backendUrl, setBackendUrl] = useState('http://localhost:8000');
+      const [backendStatus, setBackendStatus] = useState('checking'); // 'connected' | 'disconnected'
+      const [backendInfo, setBackendInfo] = useState({ project: 'Project Aegis', version: '1.0.0' });
+      const [authMode, setAuthMode] = useState(AUTH_ROLES[0].id);
+      const [customToken, setCustomToken] = useState('');
+      const [activeTab, setActiveTab] = useState('console'); // 'console' | 'api_explorer' | 'audit_vault'
+
+      // --- COMMAND DISPATCHER STATE (Member 1 & 2) ---
+      const [selectedPresetId, setSelectedPresetId] = useState('inspect');
+      const [commandForm, setCommandForm] = useState({ ...PRESET_ACTIONS[0] });
+      const [paramsText, setParamsText] = useState(JSON.stringify(PRESET_ACTIONS[0].parameters, null, 2));
+      const [isDispatching, setIsDispatching] = useState(false);
+      const [commandError, setCommandError] = useState(null);
+
+      // Latest Evaluated Command Record
+      const [activeCommand, setActiveCommand] = useState(null);
+      const [commandHistory, setCommandHistory] = useState([]);
+
+      // --- OPERATOR APPROVAL QUEUE (Member 2 HITL) ---
+      const [pendingApprovals, setPendingApprovals] = useState([]);
+      const [operatorDecisionReason, setOperatorDecisionReason] = useState('');
+      const [operatorName, setOperatorName] = useState('operator-01');
+      const [approvalError, setApprovalError] = useState(null);
+
+      // --- SIMULATION & SAFETY GUARD STATE (Member 4) ---
+      const [simulationResult, setSimulationResult] = useState(null);
+      const [isSimulating, setIsSimulating] = useState(false);
+      const [simulationError, setSimulationError] = useState(null);
+
+      // --- SCADA DEVICE DIGITAL TWIN (motor-01) ---
+      const [deviceTelemetry, setDeviceTelemetry] = useState({
+        device_id: 'motor-01',
+        connected: true,
+        temperature: 44.8,
+        motor_running: false,
+        emergency_stop: false,
+        timestamp: new Date().toISOString(),
+        provenance: 'OPERATOR_REPORTED',
+        reporter_operator_id: null
+      });
+      const [telemetryAgeSeconds, setTelemetryAgeSeconds] = useState(0);
+
+      // --- AUDIT TRAIL LOGS (Member 5 SQLite) ---
+      const [auditTrail, setAuditTrail] = useState([]);
+      const [auditSearchQuery, setAuditSearchQuery] = useState('');
+      const [auditFilterVerdict, setAuditFilterVerdict] = useState('ALL');
+
+      // --- LIVE API LOGS / SWAGGER INSPECTOR ---
+      const [recentNetworkCalls, setRecentNetworkCalls] = useState([]);
+
+      // Compute Active Bearer Token
+      const activeBearerToken = useMemo(() => {
+        if (customToken.trim()) return customToken.trim();
+        const found = AUTH_ROLES.find(r => r.id === authMode);
+        return found ? found.token : '';
+      }, [authMode, customToken]);
+
+      // Helper to log network activity for Swagger verification
+      const logApiCall = (method, endpoint, status, reqBody, resBody, latencyMs) => {
+        const entry = {
+          id: Math.random().toString(36).substring(2, 8),
+          time: new Date().toLocaleTimeString(),
+          method,
+          endpoint,
+          status,
+          reqBody,
+          resBody,
+          latencyMs
+        };
+        setRecentNetworkCalls(prev => [entry, ...prev.slice(0, 19)]);
+      };
+
+      // --- BACKEND HEALTH POLLING ---
+      const probeHealth = async () => {
+        const t0 = performance.now();
+        try {
+          const res = await fetch(`${backendUrl}/health`, { signal: AbortSignal.timeout(2000) });
+          const latency = +(performance.now() - t0).toFixed(1);
+          if (res.ok) {
+            const data = await res.json();
+            setBackendStatus('connected');
+            setBackendInfo(data);
+          } else {
+            setBackendStatus('disconnected');
+          }
+        } catch (e) {
+          setBackendStatus('disconnected');
+        }
+      };
+
+      // --- DEVICE STATE POLLING (GET /api/v1/devices/{device_id}/state) ---
+      const fetchDeviceState = async () => {
+        if (backendStatus !== 'connected') return;
+        const t0 = performance.now();
+        try {
+          const headers = {};
+          if (activeBearerToken) headers['Authorization'] = `Bearer ${activeBearerToken}`;
+          
+          const res = await fetch(`${backendUrl}/api/v1/devices/motor-01/state`, { headers });
+          const latency = +(performance.now() - t0).toFixed(1);
+          if (res.ok) {
+            const data = await res.json();
+            setDeviceTelemetry(data);
+            if (data.timestamp) {
+              const age = Math.max(0, Math.round((Date.now() - new Date(data.timestamp).getTime()) / 1000));
+              setTelemetryAgeSeconds(age);
+            }
+          }
+        } catch (e) {}
+      };
+
+      useEffect(() => {
+        probeHealth();
+        const healthTimer = setInterval(probeHealth, 5000);
+        const deviceTimer = setInterval(fetchDeviceState, 2500);
+        return () => {
+          clearInterval(healthTimer);
+          clearInterval(deviceTimer);
+        };
+      }, [backendUrl, backendStatus, activeBearerToken]);
+
+      // Preset Selector
+      const handleSelectPreset = (presetId) => {
+        setSelectedPresetId(presetId);
+        const preset = PRESET_ACTIONS.find(p => p.id === presetId);
+        if (preset) {
+          setCommandForm({ ...preset });
+          setParamsText(JSON.stringify(preset.parameters, null, 2));
+          setCommandError(null);
+        }
+      };
+
+      // --- DISPATCH COMMAND (POST /api/v1/commands) ---
+      const handleDispatchCommand = async () => {
+        setIsDispatching(true);
+        setCommandError(null);
+
+        let parsedParams = {};
+        try {
+          parsedParams = JSON.parse(paramsText);
+        } catch (e) {
+          setCommandError(`Schema Error: Parameters must be valid JSON: ${e.message}`);
+          setIsDispatching(false);
+          return;
+        }
+
+        const requestEnvelope = {
+          agent_id: commandForm.agent_id.trim(),
+          action: commandForm.action.trim(),
+          target: commandForm.target.trim(),
+          parameters: parsedParams,
+          requested_by: commandForm.requested_by.trim()
+        };
+
+        const t0 = performance.now();
+        const headers = { 'Content-Type': 'application/json' };
+        if (activeBearerToken) headers['Authorization'] = `Bearer ${activeBearerToken}`;
+
+        // Local Rule Evaluation (matches app/policies/command_rules.py)
+        const normalizedAction = requestEnvelope.action.toLowerCase();
+        let computedVerdict = 'DENY';
+        let computedReasonCode = 'UNKNOWN_OR_UNSUPPORTED_ACTION';
+        let computedReason = 'The action is not in the explicitly supported action set.';
+
+        if (normalizedAction === 'inspect') {
+          computedVerdict = 'ALLOW';
+          computedReasonCode = 'READ_ONLY_ACTION_APPROVED';
+          computedReason = 'The action is explicitly approved as read-only; does not modify physical state.';
+        } else if (['configure', 'disable', 'enable', 'reset', 'set', 'start', 'stop'].includes(normalizedAction)) {
+          computedVerdict = 'REVIEW';
+          computedReasonCode = 'STATE_CHANGE_REQUIRES_REVIEW';
+          computedReason = 'The supported state-changing action requires human operator review.';
+        }
+
+        try {
+          if (backendStatus === 'connected') {
+            const res = await fetch(`${backendUrl}/api/v1/commands`, {
+              method: 'POST',
+              headers,
+              body: JSON.stringify(requestEnvelope)
+            });
+            const latency = +(performance.now() - t0).toFixed(1);
+            const responseData = await res.json();
+            logApiCall('POST', '/api/v1/commands', res.status, requestEnvelope, responseData, latency);
+
+            if (res.status === 202) {
+              const cmdRecord = {
+                command_id: responseData.command_id,
+                timestamp: new Date().toLocaleTimeString(),
+                envelope: requestEnvelope,
+                verdict: computedVerdict,
+                reason_code: computedReasonCode,
+                reason: computedReason,
+                status: computedVerdict,
+                latency_ms: latency,
+                backend_message: responseData.message,
+                http_status: 202
+              };
+
+              setActiveCommand(cmdRecord);
+              setCommandHistory(prev => [cmdRecord, ...prev]);
+
+              if (computedVerdict === 'REVIEW') {
+                setPendingApprovals(prev => [cmdRecord, ...prev]);
+              }
+
+              // Fetch audit events
+              fetchAuditHistory(responseData.command_id);
+            } else {
+              setCommandError(`HTTP ${res.status}: ${JSON.stringify(responseData)}`);
+            }
+          } else {
+            // Offline / Simulation fallback
+            const latency = +(performance.now() - t0 + 1.2).toFixed(1);
+            const mockId = 'aegis-' + Math.random().toString(36).substring(2, 10);
+            const cmdRecord = {
+              command_id: mockId,
+              timestamp: new Date().toLocaleTimeString(),
+              envelope: requestEnvelope,
+              verdict: computedVerdict,
+              reason_code: computedReasonCode,
+              reason: computedReason,
+              status: computedVerdict,
+              latency_ms: latency,
+              backend_message: 'Command ingested in simulated standalone mode.',
+              http_status: 202
+            };
+            setActiveCommand(cmdRecord);
+            setCommandHistory(prev => [cmdRecord, ...prev]);
+            if (computedVerdict === 'REVIEW') {
+              setPendingApprovals(prev => [cmdRecord, ...prev]);
+            }
+            logApiCall('POST', '/api/v1/commands (simulated)', 202, requestEnvelope, { command_id: mockId, status: 'RECEIVED' }, latency);
+          }
+        } catch (err) {
+          setCommandError(`Transport Error: ${err.message}`);
+        }
+        setIsDispatching(false);
+      };
+
+      // --- OPERATOR APPROVAL / REJECTION (POST /api/v1/approvals/{command_id}) ---
+      const handleOperatorDecision = async (commandId, decision) => {
+        setApprovalError(null);
+        const submission = {
+          decision: decision, // 'APPROVE' or 'REJECT'
+          operator_id: operatorName.trim() || 'operator-01',
+          reason: operatorDecisionReason.trim() || (decision === 'APPROVE' ? 'Physical perimeter cleared for operation.' : 'Operator rejected risk.')
+        };
+
+        const t0 = performance.now();
+        const headers = { 'Content-Type': 'application/json' };
+        if (activeBearerToken) headers['Authorization'] = `Bearer ${activeBearerToken}`;
+
+        try {
+          if (backendStatus === 'connected') {
+            const res = await fetch(`${backendUrl}/api/v1/approvals/${commandId}`, {
+              method: 'POST',
+              headers,
+              body: JSON.stringify(submission)
+            });
+            const latency = +(performance.now() - t0).toFixed(1);
+            const responseData = await res.json();
+            logApiCall('POST', `/api/v1/approvals/${commandId}`, res.status, submission, responseData, latency);
+
+            if (res.status === 201) {
+              setPendingApprovals(prev => prev.filter(c => c.command_id !== commandId));
+              setActiveCommand(prev => prev && prev.command_id === commandId ? {
+                ...prev,
+                status: decision === 'APPROVE' ? 'APPROVED' : 'REJECTED',
+                approval_data: responseData
+              } : prev);
+              setOperatorDecisionReason('');
+              fetchAuditHistory(commandId);
+            } else {
+              setApprovalError(`HTTP ${res.status}: ${responseData.detail?.code || ''} - ${responseData.detail?.message || JSON.stringify(responseData)}`);
+            }
+          } else {
+            // Simulation fallback
+            setPendingApprovals(prev => prev.filter(c => c.command_id !== commandId));
+            setActiveCommand(prev => prev && prev.command_id === commandId ? {
+              ...prev,
+              status: decision === 'APPROVE' ? 'APPROVED' : 'REJECTED'
+            } : prev);
+            setOperatorDecisionReason('');
+            logApiCall('POST', `/api/v1/approvals/${commandId} (simulated)`, 201, submission, { status: 'RECORDED' }, 1.5);
+          }
+        } catch (err) {
+          setApprovalError(`Network error: ${err.message}`);
+        }
+      };
+
+      // --- SIMULATE EXECUTION GUARD (POST /api/v1/commands/{command_id}/simulate) ---
+      const handleRunSimulation = async (commandId) => {
+        setIsSimulating(true);
+        setSimulationError(null);
+        setSimulationResult(null);
+
+        const t0 = performance.now();
+        const headers = {};
+        if (activeBearerToken) headers['Authorization'] = `Bearer ${activeBearerToken}`;
+
+        try {
+          if (backendStatus === 'connected') {
+            const res = await fetch(`${backendUrl}/api/v1/commands/${commandId}/simulate`, {
+              method: 'POST',
+              headers
+            });
+            const latency = +(performance.now() - t0).toFixed(1);
+            const responseData = await res.json();
+            logApiCall('POST', `/api/v1/commands/${commandId}/simulate`, res.status, null, responseData, latency);
+
+            if (res.status === 200) {
+              setSimulationResult(responseData);
+              fetchAuditHistory(commandId);
+            } else {
+              setSimulationError({
+                statusCode: res.status,
+                code: responseData.detail?.code || 'BLOCKED',
+                message: responseData.detail?.message || JSON.stringify(responseData)
+              });
+            }
+          } else {
+            // Simulated response matching app/schemas/simulation.py
+            const latency = +(performance.now() - t0 + 2.0).toFixed(1);
+            const mockRes = {
+              command_id: commandId,
+              status: 'SIMULATED',
+              result: {
+                action: activeCommand?.envelope?.action || 'start',
+                target: activeCommand?.envelope?.target || 'motor-01',
+                physical_command_sent: 'false',
+                execution_eligibility: 'EXECUTION_ELIGIBLE'
+              },
+              simulated_at: new Date().toISOString()
+            };
+            setSimulationResult(mockRes);
+            logApiCall('POST', `/api/v1/commands/${commandId}/simulate (simulated)`, 200, null, mockRes, latency);
+          }
+        } catch (e) {
+          setSimulationError({ statusCode: 500, code: 'NETWORK_ERROR', message: e.message });
+        }
+        setIsSimulating(false);
+      };
+
+      // --- INGEST / SIMULATE DEVICE TELEMETRY (POST /api/v1/devices/{device_id}/state) ---
+      const handlePostTelemetry = async (updates = {}) => {
+        const payload = {
+          device_id: 'motor-01',
+          connected: updates.connected !== undefined ? updates.connected : deviceTelemetry.connected,
+          temperature: updates.temperature !== undefined ? updates.temperature : deviceTelemetry.temperature,
+          motor_running: updates.motor_running !== undefined ? updates.motor_running : deviceTelemetry.motor_running,
+          emergency_stop: updates.emergency_stop !== undefined ? updates.emergency_stop : deviceTelemetry.emergency_stop,
+          timestamp: new Date().toISOString()
+        };
+
+        const t0 = performance.now();
+        const headers = { 'Content-Type': 'application/json' };
+        if (activeBearerToken) headers['Authorization'] = `Bearer ${activeBearerToken}`;
+
+        try {
+          if (backendStatus === 'connected') {
+            const res = await fetch(`${backendUrl}/api/v1/devices/motor-01/state`, {
+              method: 'POST',
+              headers,
+              body: JSON.stringify(payload)
+            });
+            const latency = +(performance.now() - t0).toFixed(1);
+            const data = await res.json();
+            logApiCall('POST', '/api/v1/devices/motor-01/state', res.status, payload, data, latency);
+            if (res.ok) {
+              setDeviceTelemetry(data);
+              setTelemetryAgeSeconds(0);
+            } else {
+              alert(`Telemetry Ingest Error ${res.status}: ${JSON.stringify(data)}`);
+            }
+          } else {
+            setDeviceTelemetry(payload);
+            setTelemetryAgeSeconds(0);
+            logApiCall('POST', '/api/v1/devices/motor-01/state (simulated)', 200, payload, payload, 1.1);
+          }
+        } catch (e) {
+          alert('Telemetry network error: ' + e.message);
+        }
+      };
+
+      // --- FETCH AUDIT HISTORY (GET /api/v1/audit/{command_id}) ---
+      const fetchAuditHistory = async (commandId) => {
+        if (!commandId || backendStatus !== 'connected') return;
+        const headers = {};
+        if (activeBearerToken) headers['Authorization'] = `Bearer ${activeBearerToken}`;
+
+        try {
+          const res = await fetch(`${backendUrl}/api/v1/audit/${commandId}`, { headers });
+          if (res.ok) {
+            const data = await res.json();
+            setAuditTrail(prev => {
+              const existingIds = new Set(prev.map(e => e.event_id));
+              const newItems = data.filter(e => !existingIds.has(e.event_id));
+              return [...newItems, ...prev];
+            });
+          }
+        } catch (e) {}
+      };
+
+      // Filtered Audit Events
+      const filteredAudit = useMemo(() => {
+        return auditTrail.filter(evt => {
+          const matchVerdict = auditFilterVerdict === 'ALL' || evt.decision === auditFilterVerdict;
+          const matchQuery = !auditSearchQuery || 
+            (evt.command_id && evt.command_id.toLowerCase().includes(auditSearchQuery.toLowerCase())) ||
+            (evt.event_type && evt.event_type.toLowerCase().includes(auditSearchQuery.toLowerCase())) ||
+            (evt.reason_code && evt.reason_code.toLowerCase().includes(auditSearchQuery.toLowerCase()));
+          return matchVerdict && matchQuery;
+        });
+      }, [auditTrail, auditFilterVerdict, auditSearchQuery]);
+
+      return (
+        <div className="min-h-screen bg-[#090d16] text-slate-200 font-sans flex flex-col">
+          {/* ------------------------------------------------------------- */}
+          {/* TOP BAR: SCADA STATUS, SWAGGER SPEC & AUTH SELECTOR            */}
+          {/* ------------------------------------------------------------- */}
+          <header className="border-b border-scada-border bg-[#0d1322] px-5 py-2.5 sticky top-0 z-40">
+            <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
+              {/* Brand and Scope Identifier */}
+              <div className="flex items-center gap-3">
+                <div className="p-1.5 bg-sky-950 border border-sky-600/40 rounded text-sky-400">
+                  <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                    <path d="m9 12 2 2 4-4" />
+                  </svg>
+                </div>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="font-bold tracking-wider text-sm text-white font-mono">PROJECT AEGIS</span>
+                    <span className="px-1.5 py-0.5 text-[10px] font-mono font-medium rounded bg-slate-800 text-slate-300 border border-slate-700">
+                      MEMBER 2 HMI
+                    </span>
+                    <span className="px-1.5 py-0.5 text-[10px] font-mono font-medium rounded bg-sky-950 text-sky-300 border border-sky-800">
+                      ISA-101 OT CONSOLE
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-slate-400">
+                    Deterministic Cyber-Physical Action Gatekeeper &bull; Supervisory HMI
+                  </div>
+                </div>
+              </div>
+
+              {/* Backend Connectivity Status & Auth Inspector */}
+              <div className="flex items-center gap-2.5 flex-wrap font-mono text-[11px]">
+                {/* FastAPI Port 8000 Heartbeat */}
+                <div className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#090d16] border border-scada-border">
+                  <span className={`w-2 h-2 rounded-full ${backendStatus === 'connected' ? 'bg-emerald-500 animate-pulse' : 'bg-rose-500'}`}></span>
+                  <span className="text-slate-400">Backend API (8000):</span>
+                  <span className={backendStatus === 'connected' ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>
+                    {backendStatus === 'connected' ? `ONLINE (v${backendInfo.version})` : 'DISCONNECTED (Mock Active)'}
+                  </span>
+                </div>
+
+                {/* Role / JWT Token Selector (matches backend test_authorization.py) */}
+                <div className="flex items-center gap-1.5 px-2 py-1 rounded bg-[#090d16] border border-scada-border">
+                  <span className="text-slate-400">Security Principal:</span>
+                  <select
+                    value={authMode}
+                    onChange={e => setAuthMode(e.target.value)}
+                    className="bg-transparent text-sky-300 font-bold focus:outline-none cursor-pointer"
+                  >
+                    {AUTH_ROLES.map(r => (
+                      <option key={r.id} value={r.id} className="bg-slate-900 text-slate-200">
+                        {r.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Tab Switcher */}
+                <div className="flex items-center bg-[#090d16] p-0.5 rounded border border-scada-border">
+                  <button
+                    onClick={() => setActiveTab('console')}
+                    className={`px-2 py-1 rounded ${activeTab === 'console' ? 'bg-sky-600 text-white font-bold' : 'text-slate-400 hover:text-white'}`}
+                  >
+                    Control Console
+                  </button>
+                  <button
+                    onClick={() => setActiveTab('api_explorer')}
+                    className={`px-2 py-1 rounded ${activeTab === 'api_explorer' ? 'bg-sky-600 text-white font-bold' : 'text-slate-400 hover:text-white'}`}
+                  >
+                    API Inspector ({recentNetworkCalls.length})
+                  </button>
+                  <button
+                    onClick={() => setActiveTab('audit_vault')}
+                    className={`px-2 py-1 rounded ${activeTab === 'audit_vault' ? 'bg-sky-600 text-white font-bold' : 'text-slate-400 hover:text-white'}`}
+                  >
+                    Audit Vault ({auditTrail.length})
+                  </button>
+                </div>
+              </div>
+            </div>
+          </header>
+
+          {/* ------------------------------------------------------------- */}
+          {/* MAIN WORKSPACE BODY                                           */}
+          {/* ------------------------------------------------------------- */}
+          <main className="max-w-7xl mx-auto px-5 py-4 space-y-4 flex-1 w-full">
+
+            {/* TAB 1: OPERATIONAL CONTROL CONSOLE */}
+            {activeTab === 'console' && (
+              <>
+                {/* ROW 1: INGRESS GATEWAY & DETERMINISTIC VERDICT */}
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+
+                  {/* LEFT: COMMAND INGRESS (Member 1 & 2) */}
+                  <div className="lg:col-span-5 bg-[#0f172a] border border-scada-border rounded-lg p-4 flex flex-col justify-between shadow-sm">
+                    <div>
+                      <div className="flex items-center justify-between border-b border-scada-border pb-2 mb-3">
+                        <div className="flex items-center gap-2">
+                          <span className="w-2 h-2 rounded bg-sky-500"></span>
+                          <span className="font-bold text-xs uppercase tracking-wider text-slate-100 font-mono">
+                            Command Ingress Dispatcher
+                          </span>
+                        </div>
+                        <span className="text-[10px] font-mono text-slate-400 bg-slate-900 px-2 py-0.5 rounded border border-slate-800">
+                          POST /api/v1/commands
+                        </span>
+                      </div>
+
+                      {/* Policy Verification Scenarios */}
+                      <div className="mb-3">
+                        <label className="text-[11px] font-mono text-slate-400 block mb-1">
+                          Standard Policy Action Presets:
+                        </label>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {PRESET_ACTIONS.map(preset => (
+                            <button
+                              key={preset.id}
+                              onClick={() => handleSelectPreset(preset.id)}
+                              className={`text-left p-2 rounded text-[11px] font-mono border transition-colors ${
+                                selectedPresetId === preset.id
+                                  ? 'bg-sky-950 border-sky-500 text-sky-200'
+                                  : 'bg-[#090d16] border-scada-border text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+                              }`}
+                            >
+                              <div className="font-bold truncate text-slate-200">{preset.action} &bull; {preset.target}</div>
+                              <div className="text-[10px] text-slate-500 truncate">{preset.category}</div>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {/* Exact Schema Form Fields */}
+                      <div className="space-y-2 font-mono text-xs">
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <span className="text-slate-400 text-[10px] block mb-0.5">agent_id (str):</span>
+                            <input
+                              type="text"
+                              value={commandForm.agent_id}
+                              onChange={e => setCommandForm({ ...commandForm, agent_id: e.target.value })}
+                              className="w-full bg-[#090d16] border border-scada-border rounded p-1.5 text-slate-200 focus:outline-none focus:border-sky-500 text-[11px]"
+                            />
+                          </div>
+                          <div>
+                            <span className="text-slate-400 text-[10px] block mb-0.5">requested_by (str):</span>
+                            <input
+                              type="text"
+                              value={commandForm.requested_by}
+                              onChange={e => setCommandForm({ ...commandForm, requested_by: e.target.value })}
+                              className="w-full bg-[#090d16] border border-scada-border rounded p-1.5 text-slate-200 focus:outline-none focus:border-sky-500 text-[11px]"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <span className="text-slate-400 text-[10px] block mb-0.5">action (str):</span>
+                            <input
+                              type="text"
+                              value={commandForm.action}
+                              onChange={e => setCommandForm({ ...commandForm, action: e.target.value })}
+                              className="w-full bg-[#090d16] border border-scada-border rounded p-1.5 font-bold text-sky-300 focus:outline-none focus:border-sky-500 text-[11px]"
+                            />
+                          </div>
+                          <div>
+                            <span className="text-slate-400 text-[10px] block mb-0.5">target (str):</span>
+                            <input
+                              type="text"
+                              value={commandForm.target}
+                              onChange={e => setCommandForm({ ...commandForm, target: e.target.value })}
+                              className="w-full bg-[#090d16] border border-scada-border rounded p-1.5 text-slate-200 focus:outline-none focus:border-sky-500 text-[11px]"
+                            />
+                          </div>
+                        </div>
+
+                        <div>
+                          <div className="flex justify-between text-[10px] text-slate-400 mb-0.5">
+                            <span>parameters (dict[str, Any]):</span>
+                            <span className="text-slate-500">Must be valid JSON object</span>
+                          </div>
+                          <textarea
+                            rows={3}
+                            value={paramsText}
+                            onChange={e => setParamsText(e.target.value)}
+                            className="w-full bg-[#090d16] border border-scada-border rounded p-1.5 text-slate-300 text-[11px] focus:outline-none focus:border-sky-500 resize-none font-mono"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Dispatch Action Button & Feedback */}
+                    <div className="pt-3">
+                      {commandError && (
+                        <div className="mb-2 p-2 rounded bg-rose-950/60 border border-rose-800 text-rose-300 font-mono text-[11px]">
+                          {commandError}
+                        </div>
+                      )}
+                      <button
+                        onClick={handleDispatchCommand}
+                        disabled={isDispatching}
+                        className="w-full py-2.5 px-3 rounded bg-sky-700 hover:bg-sky-600 disabled:bg-slate-800 text-white font-mono font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition-colors border border-sky-500/40"
+                      >
+                        {isDispatching ? (
+                          <span>Executing Ingress Contract...</span>
+                        ) : (
+                          <>
+                            <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+                              <polygon points="5 3 19 12 5 21 5 3"></polygon>
+                            </svg>
+                            <span>Dispatch Command to Gatekeeper</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* RIGHT: DETERMINISTIC DECISION OUTPUT (Member 2) */}
+                  <div className="lg:col-span-7 bg-[#0f172a] border border-scada-border rounded-lg p-4 flex flex-col justify-between shadow-sm">
+                    <div>
+                      <div className="flex items-center justify-between border-b border-scada-border pb-2 mb-3">
+                        <div className="flex items-center gap-2">
+                          <span className="w-2 h-2 rounded bg-emerald-500"></span>
+                          <span className="font-bold text-xs uppercase tracking-wider text-slate-100 font-mono">
+                            Deterministic Decision Engine Output
+                          </span>
+                        </div>
+                        <span className="text-[10px] font-mono text-slate-400">
+                          Latency: <span className="text-sky-400 font-bold">{activeCommand ? `${activeCommand.latency_ms} ms` : '—'}</span>
+                        </span>
+                      </div>
+
+                      {activeCommand ? (
+                        <div className="space-y-3 font-mono">
+                          {/* Verdict Indicator Banner */}
+                          <div className={`p-3 rounded border flex items-center justify-between ${
+                            activeCommand.verdict === 'ALLOW' ? 'bg-emerald-950/40 border-emerald-600/70 text-emerald-300' :
+                            activeCommand.verdict === 'REVIEW' ? 'bg-amber-950/40 border-amber-600/70 text-amber-300' :
+                            'bg-rose-950/40 border-rose-600/70 text-rose-300'
+                          }`}>
+                            <div>
+                              <div className="text-[10px] uppercase font-bold text-slate-400">
+                                Policy Classification Verdict:
+                              </div>
+                              <div className="text-xl font-bold tracking-wider">
+                                {activeCommand.verdict}
+                              </div>
+                            </div>
+                            <div className="text-right">
+                              <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-black/40 border border-current">
+                                {activeCommand.reason_code}
+                              </span>
+                            </div>
+                          </div>
+
+                          {/* Command Metadata Grid */}
+                          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 bg-[#090d16] p-2.5 rounded border border-scada-border text-[11px]">
+                            <div>
+                              <span className="text-slate-500 text-[10px] block">COMMAND UUID:</span>
+                              <span className="text-sky-300 font-bold truncate block">{activeCommand.command_id}</span>
+                            </div>
+                            <div>
+                              <span className="text-slate-500 text-[10px] block">ACTION / TARGET:</span>
+                              <span className="text-slate-200 font-bold">{activeCommand.envelope.action} &rarr; {activeCommand.envelope.target}</span>
+                            </div>
+                            <div>
+                              <span className="text-slate-500 text-[10px] block">INGRESS STATUS:</span>
+                              <span className="text-emerald-400 font-bold">202 ACCEPTED</span>
+                            </div>
+                            <div>
+                              <span className="text-slate-500 text-[10px] block">AGENT IDENTITY:</span>
+                              <span className="text-slate-300">{activeCommand.envelope.agent_id}</span>
+                            </div>
+                            <div>
+                              <span className="text-slate-500 text-[10px] block">REQUESTED BY:</span>
+                              <span className="text-slate-300">{activeCommand.envelope.requested_by}</span>
+                            </div>
+                            <div>
+                              <span className="text-slate-500 text-[10px] block">SYSTEM TIME:</span>
+                              <span className="text-slate-400">{activeCommand.timestamp}</span>
+                            </div>
+                          </div>
+
+                          {/* Invariant Explanation */}
+                          <div className="p-2.5 bg-[#090d16] border border-scada-border rounded text-[11px]">
+                            <span className="text-slate-400 text-[10px] block font-semibold mb-0.5">REASONING TRACE:</span>
+                            <p className="text-slate-300 leading-relaxed">{activeCommand.reason}</p>
+                          </div>
+
+                          {/* Simulation Runner Button if Eligible */}
+                          {(activeCommand.verdict === 'ALLOW' || activeCommand.status === 'APPROVED') && (
+                            <div className="p-2.5 rounded bg-slate-900 border border-scada-border flex items-center justify-between">
+                              <div>
+                                <div className="text-[11px] font-bold text-slate-200">Execution Eligibility Guard (Member 4)</div>
+                                <div className="text-[10px] text-slate-400">POST /api/v1/commands/{`{id}`}/simulate &bull; Evaluates temperature & motor FSM</div>
+                              </div>
+                              <button
+                                onClick={() => handleRunSimulation(activeCommand.command_id)}
+                                disabled={isSimulating}
+                                className="px-3 py-1.5 rounded bg-indigo-700 hover:bg-indigo-600 text-white font-mono text-[11px] font-bold border border-indigo-500 transition-colors"
+                              >
+                                {isSimulating ? 'Evaluating Safety Guard...' : 'Run Simulation'}
+                              </button>
+                            </div>
+                          )}
+
+                          {/* Simulation Result or Error Banner */}
+                          {simulationResult && (
+                            <div className="p-2.5 rounded bg-emerald-950/40 border border-emerald-600/60 text-emerald-300 text-[11px]">
+                              <div className="font-bold flex items-center justify-between mb-1">
+                                <span>SIMULATION ELIGIBLE: STATUS 200 OK</span>
+                                <span>physical_command_sent: {simulationResult.result?.physical_command_sent || 'false'}</span>
+                              </div>
+                              <pre className="text-[10px] text-slate-300 overflow-x-auto bg-[#090d16] p-1.5 rounded border border-scada-border">
+                                {JSON.stringify(simulationResult, null, 2)}
+                              </pre>
+                            </div>
+                          )}
+
+                          {simulationError && (
+                            <div className="p-2.5 rounded bg-rose-950/50 border border-rose-600 text-rose-300 text-[11px]">
+                              <div className="font-bold">SIMULATION BLOCKED ({simulationError.statusCode})</div>
+                              <div className="font-mono text-[10px] mt-0.5">Code: {simulationError.code} &bull; {simulationError.message}</div>
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-slate-500 font-mono text-xs border border-dashed border-scada-border rounded">
+                          <span>Awaiting command ingress. Select an action preset on the left and submit.</span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                </div>
+
+                {/* ROW 2: OPERATOR APPROVAL CONSOLE & IOT DEVICE TELEMETRY */}
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+
+                  {/* OPERATOR APPROVAL QUEUE (Member 2 HITL) - 6 COLS */}
+                  <div className="lg:col-span-6 bg-[#0f172a] border border-scada-border rounded-lg p-4 flex flex-col justify-between shadow-sm">
+                    <div>
+                      <div className="flex items-center justify-between border-b border-scada-border pb-2 mb-3">
+                        <div className="flex items-center gap-2">
+                          <span className="w-2 h-2 rounded bg-amber-500"></span>
+                          <span className="font-bold text-xs uppercase tracking-wider text-slate-100 font-mono">
+                            Human-in-the-Loop Operator Console
+                          </span>
+                        </div>
+                        <span className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold ${
+                          pendingApprovals.length > 0 ? 'bg-amber-950 text-amber-400 border border-amber-700' : 'bg-slate-900 text-slate-500 border border-slate-800'
+                        }`}>
+                          {pendingApprovals.length} Awaiting Approval
+                        </span>
+                      </div>
+
+                      {pendingApprovals.length === 0 ? (
+                        <div className="p-6 text-center text-slate-500 font-mono text-[11px] border border-dashed border-scada-border rounded my-2">
+                          All state-changing actions verified. Queue is clear.
+                        </div>
+                      ) : (
+                        <div className="space-y-3 max-h-[300px] overflow-y-auto pr-1">
+                          {pendingApprovals.map(item => (
+                            <div key={item.command_id} className="p-3 bg-[#090d16] border border-amber-600/50 rounded font-mono text-[11px] space-y-2">
+                              <div className="flex justify-between items-center">
+                                <span className="font-bold text-amber-300 truncate">{item.command_id}</span>
+                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-950 border border-amber-800 text-amber-400">
+                                  {item.envelope.action} &rarr; {item.envelope.target}
+                                </span>
+                              </div>
+
+                              <div className="text-slate-400 text-[10px]">
+                                <div>Agent: <span className="text-slate-200">{item.envelope.agent_id}</span></div>
+                                <div>Trigger: <span className="text-amber-400">{item.reason_code}</span></div>
+                              </div>
+
+                              {/* Operator Input */}
+                              <div className="grid grid-cols-3 gap-1.5 pt-1">
+                                <input
+                                  type="text"
+                                  placeholder="operator_id"
+                                  value={operatorName}
+                                  onChange={e => setOperatorName(e.target.value)}
+                                  className="col-span-1 bg-slate-900 border border-scada-border rounded p-1 text-[11px] text-slate-200"
+                                />
+                                <input
+                                  type="text"
+                                  placeholder="Approval justification notes..."
+                                  value={operatorDecisionReason}
+                                  onChange={e => setOperatorDecisionReason(e.target.value)}
+                                  className="col-span-2 bg-slate-900 border border-scada-border rounded p-1 text-[11px] text-slate-200"
+                                />
+                              </div>
+
+                              {/* Action Buttons (POST /api/v1/approvals/{command_id}) */}
+                              <div className="grid grid-cols-2 gap-2 pt-1">
+                                <button
+                                  onClick={() => handleOperatorDecision(item.command_id, 'REJECT')}
+                                  className="py-1.5 px-2 rounded bg-rose-950 hover:bg-rose-900 text-rose-300 font-bold border border-rose-800 text-[11px]"
+                                >
+                                  Reject Command
+                                </button>
+                                <button
+                                  onClick={() => handleOperatorDecision(item.command_id, 'APPROVE')}
+                                  className="py-1.5 px-2 rounded bg-emerald-700 hover:bg-emerald-600 text-white font-bold border border-emerald-600 text-[11px]"
+                                >
+                                  Approve & Permit
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {approvalError && (
+                      <div className="mt-2 p-2 rounded bg-rose-950/70 border border-rose-700 text-rose-300 font-mono text-[10px]">
+                        {approvalError}
+                      </div>
+                    )}
+
+                    <div className="text-[10px] font-mono text-slate-500 border-t border-scada-border pt-2 mt-2 flex justify-between">
+                      <span>Endpoint: POST /api/v1/approvals/{`{command_id}`}</span>
+                      <span>Security: require_permission("commands:approve")</span>
+                    </div>
+                  </div>
+
+                  {/* SCADA DEVICE TELEMETRY / DIGITAL TWIN (motor-01) - 6 COLS */}
+                  <div className="lg:col-span-6 bg-[#0f172a] border border-scada-border rounded-lg p-4 flex flex-col justify-between shadow-sm">
+                    <div>
+                      <div className="flex items-center justify-between border-b border-scada-border pb-2 mb-3">
+                        <div className="flex items-center gap-2">
+                          <span className="w-2 h-2 rounded bg-sky-400"></span>
+                          <span className="font-bold text-xs uppercase tracking-wider text-slate-100 font-mono">
+                            SCADA Instrument & Telemetry (motor-01)
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2 text-[10px] font-mono">
+                          <span className="text-slate-400">State Age: <span className="text-sky-400 font-bold">{telemetryAgeSeconds}s</span></span>
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-950 border border-emerald-800 text-emerald-400">
+                            {deviceTelemetry.connected ? 'ONLINE' : 'DISCONNECTED'}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-3">
+                        {/* Motor Rotor Diagram */}
+                        <div className="bg-[#090d16] border border-scada-border rounded p-3 flex flex-col items-center justify-center">
+                          <div className="text-[10px] font-mono text-slate-400 mb-1">Actuator State:</div>
+                          <div className="w-20 h-20 rounded-full border border-dashed border-scada-border flex items-center justify-center my-1 bg-slate-900/60">
+                            <svg
+                              className="w-12 h-12 text-sky-400"
+                              style={{ animation: deviceTelemetry.motor_running ? 'slow-rotor 0.9s linear infinite' : 'none' }}
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="2"
+                            >
+                              <circle cx="12" cy="12" r="3" fill="currentColor" />
+                              <path d="M12 2v7M12 15v7M2 12h7M15 12h7M4.93 4.93l4.95 4.95M14.12 14.12l4.95 4.95M4.93 19.07l4.95-4.95M14.12 9.88l4.95-4.95" />
+                            </svg>
+                          </div>
+                          <span className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase mt-1 ${
+                            deviceTelemetry.motor_running ? 'bg-emerald-950 text-emerald-400 border border-emerald-700' : 'bg-slate-900 text-slate-400 border border-slate-800'
+                          }`}>
+                            {deviceTelemetry.motor_running ? 'ENERGIZED (RUNNING)' : 'DE-ENERGIZED (OFF)'}
+                          </span>
+                        </div>
+
+                        {/* Thermal and Interlock Sensors */}
+                        <div className="bg-[#090d16] border border-scada-border rounded p-3 flex flex-col justify-between font-mono text-xs space-y-2">
+                          <div>
+                            <div className="flex justify-between text-[11px] text-slate-400 mb-0.5">
+                              <span>Bearing Temp:</span>
+                              <span className={`font-bold ${deviceTelemetry.temperature > 85 ? 'text-rose-400' : 'text-emerald-400'}`}>
+                                {deviceTelemetry.temperature}&deg;C
+                              </span>
+                            </div>
+                            <div className="w-full h-1.5 rounded bg-slate-800 overflow-hidden">
+                              <div
+                                className={`h-full ${deviceTelemetry.temperature > 85 ? 'bg-rose-500' : 'bg-emerald-500'}`}
+                                style={{ width: `${Math.min(100, Math.max(0, (deviceTelemetry.temperature + 40) / 1.9))}%` }}
+                              />
+                            </div>
+                            <div className="flex justify-between text-[9px] text-slate-500 mt-0.5">
+                              <span>Safe: &lt;85&deg;C</span>
+                              <span>Max: 100&deg;C</span>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center justify-between border-t border-scada-border pt-1.5 text-[11px]">
+                            <span className="text-slate-400">Emergency Stop:</span>
+                            <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                              deviceTelemetry.emergency_stop ? 'bg-rose-600 text-white' : 'bg-emerald-950 text-emerald-400 border border-emerald-800'
+                            }`}>
+                              {deviceTelemetry.emergency_stop ? 'TRIPPED' : 'ARMED / OK'}
+                            </span>
+                          </div>
+
+                          <div className="flex items-center justify-between border-t border-scada-border pt-1.5 text-[10px]">
+                            <span className="text-slate-400">Provenance:</span>
+                            <span className="text-indigo-400 font-bold">{deviceTelemetry.provenance}</span>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Telemetry Control Bar */}
+                    <div className="pt-3 border-t border-scada-border mt-3 flex items-center justify-between font-mono text-xs">
+                      <div className="flex gap-1.5">
+                        <button
+                          onClick={() => handlePostTelemetry({ motor_running: !deviceTelemetry.motor_running })}
+                          className="py-1 px-2 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-[10px]"
+                        >
+                          Toggle Motor ({deviceTelemetry.motor_running ? 'Stop' : 'Start'})
+                        </button>
+                        <button
+                          onClick={() => handlePostTelemetry({ emergency_stop: !deviceTelemetry.emergency_stop })}
+                          className="py-1 px-2 rounded bg-slate-800 hover:bg-slate-700 text-rose-300 border border-slate-700 text-[10px]"
+                        >
+                          E-STOP ({deviceTelemetry.emergency_stop ? 'Reset' : 'Trip'})
+                        </button>
+                      </div>
+                      <span className="text-[10px] text-slate-500">
+                        GET/POST /api/v1/devices/motor-01/state
+                      </span>
+                    </div>
+                  </div>
+
+                </div>
+              </>
+            )}
+
+            {/* TAB 2: SWAGGER / OPENAPI LIVE API INSPECTOR */}
+            {activeTab === 'api_explorer' && (
+              <div className="bg-[#0f172a] border border-scada-border rounded-lg p-4 font-mono text-xs space-y-3">
+                <div className="flex items-center justify-between border-b border-scada-border pb-2">
+                  <div>
+                    <h2 className="font-bold text-sm text-white">OpenAPI / Swagger Contract Inspector</h2>
+                    <p className="text-slate-400 text-[11px]">Real-time audit of every HTTP request, status code, payload schema, and error response.</p>
+                  </div>
+                  <button
+                    onClick={() => setRecentNetworkCalls([])}
+                    className="py-1 px-2.5 rounded bg-slate-800 text-slate-300 text-[10px] border border-slate-700"
+                  >
+                    Clear History
+                  </button>
+                </div>
+
+                <div className="overflow-x-auto rounded border border-scada-border">
+                  <table className="w-full text-left text-[11px]">
+                    <thead className="bg-[#090d16] text-slate-400 border-b border-scada-border text-[10px] uppercase">
+                      <tr>
+                        <th className="p-2">Time</th>
+                        <th className="p-2">Method</th>
+                        <th className="p-2">Endpoint</th>
+                        <th className="p-2">Status</th>
+                        <th className="p-2">Latency</th>
+                        <th className="p-2">Request Envelope</th>
+                        <th className="p-2">Response Body / Error Code</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-scada-border bg-[#090d16]/50">
+                      {recentNetworkCalls.length === 0 ? (
+                        <tr>
+                          <td colSpan="7" className="p-6 text-center text-slate-500">
+                            No HTTP calls logged yet. Submit commands or toggle telemetry on the control console.
+                          </td>
+                        </tr>
+                      ) : (
+                        recentNetworkCalls.map(call => (
+                          <tr key={call.id} className="hover:bg-slate-800/40">
+                            <td className="p-2 text-slate-400">{call.time}</td>
+                            <td className="p-2 font-bold text-sky-400">{call.method}</td>
+                            <td className="p-2 text-slate-200">{call.endpoint}</td>
+                            <td className="p-2">
+                              <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                call.status >= 200 && call.status < 300 ? 'bg-emerald-950 text-emerald-400 border border-emerald-800' :
+                                call.status === 409 ? 'bg-amber-950 text-amber-400 border border-amber-800' :
+                                'bg-rose-950 text-rose-400 border border-rose-800'
+                              }`}>
+                                {call.status}
+                              </span>
+                            </td>
+                            <td className="p-2 text-sky-400">{call.latencyMs} ms</td>
+                            <td className="p-2 text-[10px] max-w-xs truncate text-slate-400">
+                              {call.reqBody ? JSON.stringify(call.reqBody) : 'None'}
+                            </td>
+                            <td className="p-2 text-[10px] max-w-xs truncate text-slate-300">
+                              {JSON.stringify(call.resBody)}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {/* TAB 3: SQLITE AUDIT VAULT (Member 5 Integration) */}
+            {activeTab === 'audit_vault' && (
+              <div className="bg-[#0f172a] border border-scada-border rounded-lg p-4 font-mono text-xs space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-scada-border pb-2">
+                  <div>
+                    <h2 className="font-bold text-sm text-white">SQLite Immutable Audit Log Vault</h2>
+                    <p className="text-slate-400 text-[11px]">Append-only audit trail protected by database trigger constraints.</p>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      placeholder="Filter Command UUID..."
+                      value={auditSearchQuery}
+                      onChange={e => setAuditSearchQuery(e.target.value)}
+                      className="bg-[#090d16] border border-scada-border rounded px-2.5 py-1 text-slate-200 text-xs w-48"
+                    />
+                    <select
+                      value={auditFilterVerdict}
+                      onChange={e => setAuditFilterVerdict(e.target.value)}
+                      className="bg-[#090d16] border border-scada-border rounded px-2 py-1 text-slate-300 text-xs"
+                    >
+                      <option value="ALL">All Verdicts</option>
+                      <option value="ALLOW">ALLOW</option>
+                      <option value="REVIEW">REVIEW</option>
+                      <option value="DENY">DENY</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="overflow-x-auto rounded border border-scada-border">
+                  <table className="w-full text-left text-[11px]">
+                    <thead className="bg-[#090d16] text-slate-400 border-b border-scada-border text-[10px] uppercase">
+                      <tr>
+                        <th className="p-2.5">Time</th>
+                        <th className="p-2.5">Command UUID</th>
+                        <th className="p-2.5">Event Type</th>
+                        <th className="p-2.5">Actor</th>
+                        <th className="p-2.5">Decision</th>
+                        <th className="p-2.5">Reason Code</th>
+                        <th className="p-2.5">Reason Explanation</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-scada-border bg-[#090d16]/50">
+                      {filteredAudit.length === 0 ? (
+                        <tr>
+                          <td colSpan="7" className="p-6 text-center text-slate-500">
+                            No audit records found. Ingest commands on the console to generate SQLite audit events.
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredAudit.map((evt, i) => (
+                          <tr key={evt.event_id || i} className="hover:bg-slate-800/40">
+                            <td className="p-2.5 text-slate-400">{evt.timestamp ? new Date(evt.timestamp).toLocaleTimeString() : '—'}</td>
+                            <td className="p-2.5 text-sky-300 font-bold">{evt.command_id}</td>
+                            <td className="p-2.5 text-slate-200">{evt.event_type}</td>
+                            <td className="p-2.5 text-slate-400">{evt.actor_id || 'system'}</td>
+                            <td className="p-2.5">
+                              <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                evt.decision === 'ALLOW' || evt.decision === 'APPROVE' ? 'bg-emerald-950 text-emerald-400 border border-emerald-800' :
+                                evt.decision === 'REVIEW' ? 'bg-amber-950 text-amber-400 border border-amber-800' :
+                                'bg-rose-950 text-rose-400 border border-rose-800'
+                              }`}>
+                                {evt.decision || '—'}
+                              </span>
+                            </td>
+                            <td className="p-2.5 text-slate-300">{evt.reason_code || '—'}</td>
+                            <td className="p-2.5 text-slate-400 max-w-xs truncate">{evt.reason || '—'}</td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+          </main>
+
+          {/* ------------------------------------------------------------- */}
+          {/* INDUSTRIAL OT FOOTER                                          */}
+          {/* ------------------------------------------------------------- */}
+          <footer className="border-t border-scada-border bg-[#0d1322] py-2 px-5 text-center text-[11px] font-mono text-slate-500">
+            <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2">
+              <span>Project Aegis &bull; Cyber-Physical Deterministic Gateway HMI (Member 2)</span>
+              <span>Conforms to IEC 62443 Security Levels &amp; ISA-101 HMI Standard</span>
+            </div>
+          </footer>
+        </div>
+      );
+    }
+
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<App />);
+  </script>
+</body>
+</html>
