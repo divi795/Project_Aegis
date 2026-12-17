@@ -270,3 +270,14 @@ def get_operator_roles(operator_id: UUID) -> tuple[OperatorRoleRecord, ...]:
 		)
 	finally:
 		connection.close()
+
+
+def list_operator_accounts() -> tuple[OperatorAccountRecord, ...]:
+	connection = get_connection()
+	try:
+		rows = connection.execute(
+			"SELECT * FROM operator_accounts ORDER BY username ASC"
+		).fetchall()
+		return tuple(_account_from_row(row) for row in rows)
+	finally:
+		connection.close()

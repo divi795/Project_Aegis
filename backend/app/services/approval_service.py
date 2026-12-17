@@ -8,7 +8,7 @@ from app.repositories.approval_repository import (
 	save_decision,
 )
 from app.schemas.approval import ApprovalSubmission
-from app.services.audit_service import build_approval_event
+from app.services.audit_service import build_approval_event, record_review_expired
 
 
 class ApprovalWorkflowError(Exception):
@@ -25,6 +25,10 @@ class CommandNotInReviewError(ApprovalWorkflowError):
 
 class DuplicateDecisionError(ApprovalWorkflowError):
 	code = "DECISION_ALREADY_RECORDED"
+
+
+class CommandReviewExpiredError(ApprovalWorkflowError):
+	code = "COMMAND_REVIEW_EXPIRED"
 
 
 class ApprovalNotFoundError(ApprovalWorkflowError):
@@ -46,6 +50,11 @@ def submit_decision(
 	try:
 		return save_decision(record, audit_event)
 	except ApprovalRepositoryError as error:
+		if error.code == "COMMAND_REVIEW_EXPIRED":
+			record_review_expired(command_id, submission.operator_id)
+			raise CommandReviewExpiredError(
+				"The command review window has expired."
+			) from error
 		error_types: dict[str, type[ApprovalWorkflowError]] = {
 			"COMMAND_NOT_FOUND": CommandNotFoundError,
 			"COMMAND_NOT_IN_REVIEW": CommandNotInReviewError,

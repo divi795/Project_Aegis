@@ -8,6 +8,7 @@ from unittest.mock import patch
 from uuid import UUID
 
 from app.main import app
+from app.repositories.operator_device_repository import assign_device_to_operator
 from tests.api.auth_helpers import (
 	create_test_operator,
 	start_test_authentication,
@@ -32,6 +33,7 @@ class CommandApiTests(unittest.TestCase):
 			"command-requester",
 			("requester",),
 		)
+		assign_device_to_operator(self.operator_id, "line-01")
 
 	def tearDown(self) -> None:
 		stop_test_authentication(self._auth_environment)
@@ -127,6 +129,50 @@ class CommandApiTests(unittest.TestCase):
 			with self.subTest(payload=payload):
 				response_status, _ = self.post_command(payload)
 				self.assertEqual(response_status, 422)
+
+	def test_unregistered_target_device_is_rejected_with_422(self) -> None:
+		status_code, body = self.post_command(
+			{
+				"agent_id": "agent-01",
+				"action": "inspect",
+				"target": "unregistered-motor-99",
+				"parameters": {},
+				"requested_by": "operator-01",
+			}
+		)
+		self.assertEqual(status_code, 422)
+		self.assertEqual(body["detail"]["code"], "UNREGISTERED_TARGET_DEVICE")
+
+	def test_unexpected_parameter_keys_are_rejected_for_supported_actions(self) -> None:
+		for action, params in (
+			("inspect", {"bypass_limits": True}),
+			("start", {"target_rpm": 1200, "unexpected_flag": True}),
+			("enable", {"extra": 1}),
+			("reset", {"clear_faults": True, "admin_override": True}),
+		):
+			with self.subTest(action=action, params=params):
+				status_code, _ = self.post_command(
+					{
+						"agent_id": "agent-01",
+						"action": action,
+						"target": "line-01",
+						"parameters": params,
+						"requested_by": "operator-01",
+					}
+				)
+				self.assertEqual(status_code, 422)
+
+		deny_status, deny_body = self.post_command(
+			{
+				"agent_id": "unverified-agent",
+				"action": "override_power_grid",
+				"target": "line-01",
+				"parameters": {"disable_safeties": True, "bypass_limits": True},
+				"requested_by": "operator-01",
+			}
+		)
+		self.assertEqual(deny_status, 202)
+		self.assertEqual(deny_body["decision"], "DENY")
 
 
 if __name__ == "__main__":

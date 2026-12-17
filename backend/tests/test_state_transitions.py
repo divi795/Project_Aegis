@@ -18,8 +18,17 @@ class MotorStateTransitionTests(unittest.TestCase):
 				self.assertEqual(decision.allowed, allowed)
 				self.assertEqual(decision.reason_code, reason_code)
 
+	def test_approved_control_actions_are_allowed_in_either_state(self) -> None:
+		for action in ("reset", "set", "configure", "enable", "disable"):
+			for motor_running in (False, True):
+				with self.subTest(action=action, motor_running=motor_running):
+					decision = evaluate_motor_transition(motor_running, action)
+
+					self.assertTrue(decision.allowed)
+					self.assertEqual(decision.reason_code, "FSM_TRANSITION_ALLOWED")
+
 	def test_unsupported_action_is_blocked(self) -> None:
-		decision = evaluate_motor_transition(False, "configure")
+		decision = evaluate_motor_transition(False, "override_power_grid")
 
 		self.assertFalse(decision.allowed)
 		self.assertEqual(decision.reason_code, "FSM_UNSUPPORTED_ACTION")

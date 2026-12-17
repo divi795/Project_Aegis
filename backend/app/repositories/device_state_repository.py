@@ -155,3 +155,42 @@ def get_latest_device_state(device_id: str) -> PersistedDeviceState | None:
 		)
 	finally:
 		connection.close()
+
+
+def list_all_device_states() -> list[PersistedDeviceState]:
+	connection = get_connection()
+	try:
+		rows = connection.execute(
+			"""
+			SELECT
+				device_id,
+				connected,
+				temperature,
+				motor_running,
+				emergency_stop,
+				timestamp,
+				provenance,
+				reporter_operator_id
+			FROM device_states
+			ORDER BY device_id ASC
+			"""
+		).fetchall()
+		return [
+			PersistedDeviceState(
+				device_id=row["device_id"],
+				connected=bool(row["connected"]),
+				temperature=row["temperature"],
+				motor_running=bool(row["motor_running"]),
+				emergency_stop=bool(row["emergency_stop"]),
+				timestamp=datetime.fromisoformat(row["timestamp"]),
+				provenance=row["provenance"],
+				reporter_operator_id=(
+					None
+					if row["reporter_operator_id"] is None
+					else UUID(row["reporter_operator_id"])
+				),
+			)
+			for row in rows
+		]
+	finally:
+		connection.close()

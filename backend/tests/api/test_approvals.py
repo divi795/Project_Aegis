@@ -3,11 +3,15 @@ import json
 import os
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 from uuid import UUID
 
+from app.db.session import get_connection
 from app.main import app
+from app.repositories.audit_repository import get_events_for_command
+from app.repositories.operator_device_repository import assign_device_to_operator
 from tests.api.auth_helpers import (
 	create_test_operator,
 	start_test_authentication,
@@ -32,6 +36,7 @@ class ApprovalApiTests(unittest.TestCase):
 			"approval-operator",
 			("requester", "approver"),
 		)
+		assign_device_to_operator(self.operator_id, "line-01")
 
 	def tearDown(self) -> None:
 		stop_test_authentication(self._auth_environment)
@@ -204,6 +209,36 @@ class ApprovalApiTests(unittest.TestCase):
 		)
 
 		self.assertEqual(status_code, 422)
+
+	def test_expired_review_command_cannot_be_approved_and_is_audited(self) -> None:
+		command_id = self.create_review_command()
+		expired_at = (datetime.now(timezone.utc) - timedelta(seconds=5)).isoformat()
+		connection = get_connection()
+		try:
+			connection.execute(
+				"UPDATE command_metadata SET expires_at = ? WHERE command_id = ?",
+				(expired_at, command_id),
+			)
+			connection.commit()
+		finally:
+			connection.close()
+
+		status_code, response = self.request(
+			"POST",
+			f"/api/v1/approvals/{command_id}",
+			{
+				"decision": "APPROVE",
+				"operator_id": "operator-01",
+				"reason": "Late approval attempt.",
+			},
+		)
+
+		self.assertEqual(status_code, 409)
+		self.assertEqual(response["detail"]["code"], "COMMAND_REVIEW_EXPIRED")
+		events = get_events_for_command(UUID(command_id))
+		self.assertEqual(events[-1].event_type, "COMMAND_DECISION")
+		self.assertEqual(events[-1].decision, "DENY")
+		self.assertEqual(events[-1].reason_code, "COMMAND_REVIEW_EXPIRED")
 
 
 if __name__ == "__main__":

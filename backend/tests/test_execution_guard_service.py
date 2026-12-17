@@ -286,6 +286,24 @@ class ExecutionGuardServiceTests(unittest.TestCase):
 		self.assertEqual(result.status, "BLOCKED")
 		self.assertEqual(result.reason_code, "APPROVAL_PENDING")
 
+	def test_expired_review_command_is_blocked_with_approval_expired(self) -> None:
+		command_id = self.create_command()
+		expired_at = (self.EVALUATION_TIME - timedelta(seconds=1)).isoformat()
+		connection = get_connection()
+		try:
+			connection.execute(
+				"UPDATE command_metadata SET expires_at = ? WHERE command_id = ?",
+				(expired_at, str(command_id)),
+			)
+			connection.commit()
+		finally:
+			connection.close()
+
+		result = self.evaluate(command_id)
+
+		self.assertEqual(result.status, "BLOCKED")
+		self.assertEqual(result.reason_code, "APPROVAL_EXPIRED")
+
 	def test_missing_device_state_fails_closed_and_is_audited(self) -> None:
 		command_id = self.create_command()
 		self.approve_command(command_id)
@@ -419,6 +437,39 @@ class ExecutionGuardServiceTests(unittest.TestCase):
 
 		self.assertEqual(result.status, "BLOCKED")
 		self.assertEqual(result.reason_code, "APPROVAL_RECORD_MISSING")
+
+	def test_fsm_applies_consistently_to_motor_and_pump_including_control_actions(self) -> None:
+		for target in ("motor-01", "pump-02"):
+			self.record_state(self.make_state(device_id=target, motor_running=False))
+			for action in ("start", "reset", "set", "configure", "enable", "disable"):
+				with self.subTest(target=target, action=action, motor_running=False):
+					command_id = register_command(
+						CommandRequest(
+							agent_id="agent-01",
+							action=action,
+							target=target,
+							parameters={},
+							requested_by="requester-01",
+						)
+					)
+					self.approve_command(command_id)
+					result = self.evaluate(command_id)
+					self.assertEqual(result.status, "EXECUTION_ELIGIBLE")
+
+			with self.subTest(target=target, action="stop", motor_running=False):
+				stop_id = register_command(
+					CommandRequest(
+						agent_id="agent-01",
+						action="stop",
+						target=target,
+						parameters={},
+						requested_by="requester-01",
+					)
+				)
+				self.approve_command(stop_id)
+				blocked = self.evaluate(stop_id)
+				self.assertEqual(blocked.status, "BLOCKED")
+				self.assertEqual(blocked.reason_code, "FSM_INVALID_TRANSITION")
 
 
 if __name__ == "__main__":

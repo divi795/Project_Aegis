@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Literal
 from uuid import UUID
 
@@ -11,6 +11,7 @@ RepositoryErrorCode = Literal[
 	"COMMAND_NOT_FOUND",
 	"COMMAND_NOT_IN_REVIEW",
 	"DECISION_ALREADY_RECORDED",
+	"COMMAND_REVIEW_EXPIRED",
 ]
 
 
@@ -42,6 +43,17 @@ def save_decision(
 			raise ApprovalRepositoryError("DECISION_ALREADY_RECORDED")
 		if command["status"] != "REVIEW":
 			raise ApprovalRepositoryError("COMMAND_NOT_IN_REVIEW")
+
+		metadata = connection.execute(
+			"SELECT expires_at FROM command_metadata WHERE command_id = ?",
+			(str(record.command_id),),
+		).fetchone()
+		if metadata is not None and metadata["expires_at"] is not None:
+			expires_at = datetime.fromisoformat(metadata["expires_at"])
+			if expires_at.tzinfo is None:
+				expires_at = expires_at.replace(tzinfo=timezone.utc)
+			if datetime.now(timezone.utc) >= expires_at:
+				raise ApprovalRepositoryError("COMMAND_REVIEW_EXPIRED")
 
 		command_status = "APPROVED" if record.decision == "APPROVE" else "REJECTED"
 		updated = connection.execute(

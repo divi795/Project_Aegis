@@ -1,31 +1,40 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 
-from app.api.deps import require_permission
-
+from app.api.deps import ensure_device_assigned, require_permission
+from app.integrations.device_gateway import DeviceGatewayError
 from app.repositories.device_state_repository import (
 	DeviceStateRepositoryError,
 )
 from app.repositories.operator_device_repository import (
-	OperatorDeviceRepositoryError,
-	is_device_assigned_to_operator,
+	get_operator_device_assignments,
 )
 from app.schemas.device_state import DeviceState, PersistedDeviceState
+from app.schemas.execution import DeviceSummaryResponse, FaultSimulationRequest
 from app.services.auth_service import OperatorPrincipal
+from app.services.execution_service import simulate_device_fault
 from app.services.heartbeat_service import get_latest_heartbeat, record_heartbeat
 
 router = APIRouter(prefix="/devices", tags=["devices"])
 
 
-def _require_device_assignment(operator: OperatorPrincipal, device_id: str) -> None:
-	try:
-		assigned = is_device_assigned_to_operator(operator.operator_id, device_id)
-	except OperatorDeviceRepositoryError:
-		assigned = False
-	if not assigned:
-		raise HTTPException(
-			status_code=status.HTTP_403_FORBIDDEN,
-			detail="The operator is not assigned to this device.",
+@router.get(
+	"",
+	response_model=list[DeviceSummaryResponse],
+)
+def list_assigned_devices(
+	limit: int = Query(default=100, ge=1, le=500),
+	offset: int = Query(default=0, ge=0),
+	operator: OperatorPrincipal = Depends(require_permission("device_state:read")),
+) -> list[DeviceSummaryResponse]:
+	assignments = get_operator_device_assignments(operator.operator_id)
+	return [
+		DeviceSummaryResponse(
+			device_id=assignment.device_id,
+			assigned_at=assignment.assigned_at,
+			state=get_latest_heartbeat(assignment.device_id),
 		)
+		for assignment in assignments[offset : offset + limit]
+	]
 
 
 @router.post(
@@ -37,7 +46,7 @@ def receive_device_state(
 	state: DeviceState,
 	operator: OperatorPrincipal = Depends(require_permission("telemetry:write")),
 ) -> PersistedDeviceState:
-	_require_device_assignment(operator, device_id)
+	ensure_device_assigned(operator, device_id)
 	if state.device_id != device_id:
 		raise HTTPException(
 			status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -78,7 +87,7 @@ def read_device_state(
 	device_id: str,
 	operator: OperatorPrincipal = Depends(require_permission("device_state:read")),
 ) -> PersistedDeviceState:
-	_require_device_assignment(operator, device_id)
+	ensure_device_assigned(operator, device_id)
 	state = get_latest_heartbeat(device_id)
 	if state is None:
 		raise HTTPException(
@@ -89,3 +98,22 @@ def read_device_state(
 			},
 		)
 	return state
+
+
+@router.post(
+	"/{device_id}/simulate-fault",
+	response_model=PersistedDeviceState,
+)
+def inject_simulated_device_fault(
+	device_id: str,
+	payload: FaultSimulationRequest,
+	operator: OperatorPrincipal = Depends(require_permission("telemetry:write")),
+) -> PersistedDeviceState:
+	ensure_device_assigned(operator, device_id)
+	try:
+		return simulate_device_fault(device_id, payload.preset, operator.operator_id)
+	except DeviceGatewayError as error:
+		raise HTTPException(
+			status_code=status.HTTP_502_BAD_GATEWAY,
+			detail={"code": error.code, "message": error.message},
+		) from error

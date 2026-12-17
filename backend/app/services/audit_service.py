@@ -4,7 +4,11 @@ from uuid import UUID, uuid4
 from app.models.approval import ApprovalRecord
 from app.models.audit_event import AuditEventRecord, AuditEventType
 from app.models.simulation import SimulationRecord
-from app.repositories.audit_repository import append_events, get_events_for_command
+from app.repositories.audit_repository import (
+	append_events,
+	get_events_for_command,
+	list_recent_audit_events,
+)
 from app.schemas.command import CommandDecision
 
 
@@ -68,6 +72,24 @@ def build_approval_event(approval: ApprovalRecord) -> AuditEventRecord:
 	)
 
 
+def record_review_expired(
+	command_id: UUID,
+	operator_id: str,
+) -> None:
+	append_events(
+		[
+			_create_event(
+				command_id,
+				"COMMAND_DECISION",
+				actor_id=operator_id,
+				decision="DENY",
+				reason_code="COMMAND_REVIEW_EXPIRED",
+				reason="Operator review window expired before a decision was recorded.",
+			)
+		]
+	)
+
+
 def record_safety_block(
 	command_id: UUID,
 	reason_code: str,
@@ -116,8 +138,63 @@ def build_simulation_event(simulation: SimulationRecord) -> AuditEventRecord:
 	)
 
 
+def build_execution_succeeded_event(
+	command_id: UUID,
+	operator_id: UUID,
+	*,
+	gateway_mode: str,
+	message: str,
+	timestamp: datetime | None = None,
+) -> AuditEventRecord:
+	return _create_event(
+		command_id,
+		"EXECUTION_SUCCEEDED",
+		actor_id=str(operator_id),
+		decision="ALLOW",
+		reason_code="EXECUTION_COMPLETED",
+		reason=f"[{gateway_mode}] {message}",
+		timestamp=timestamp,
+	)
+
+
+def record_execution_failed(
+	command_id: UUID,
+	operator_id: UUID,
+	*,
+	reason_code: str,
+	reason: str,
+) -> None:
+	append_events(
+		[
+			_create_event(
+				command_id,
+				"EXECUTION_FAILED",
+				actor_id=str(operator_id),
+				decision="DENY",
+				reason_code=reason_code,
+				reason=reason,
+			)
+		]
+	)
+
+
 def get_command_audit_history(command_id: UUID) -> list[AuditEventRecord]:
 	events = get_events_for_command(command_id)
 	if not events:
 		raise AuditHistoryNotFoundError("No audit history exists for this command.")
 	return events
+
+
+def list_audit_events(
+	*,
+	command_id: UUID | None = None,
+	decision: str | None = None,
+	limit: int = 100,
+	offset: int = 0,
+) -> list[AuditEventRecord]:
+	return list_recent_audit_events(
+		command_id=command_id,
+		decision=decision,
+		limit=limit,
+		offset=offset,
+	)

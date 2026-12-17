@@ -53,7 +53,17 @@ def _is_legacy_audit_schema(connection: sqlite3.Connection) -> bool:
 	audit_schema = connection.execute(
 		"SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'audit_events'"
 	).fetchone()
-	return audit_schema is not None and "SIMULATION_COMPLETED" not in audit_schema["sql"]
+	if audit_schema is None:
+		return False
+	schema_sql = audit_schema["sql"]
+	return any(
+		event_type not in schema_sql
+		for event_type in (
+			"SIMULATION_COMPLETED",
+			"EXECUTION_SUCCEEDED",
+			"EXECUTION_FAILED",
+		)
+	)
 
 
 def _rebuild_legacy_audit_events(connection: sqlite3.Connection) -> bool:
@@ -81,7 +91,9 @@ def _rebuild_legacy_audit_events(connection: sqlite3.Connection) -> bool:
 						'COMMAND_DECISION',
 						'APPROVAL_GRANTED',
 						'APPROVAL_REJECTED',
-						'SIMULATION_COMPLETED'
+						'SIMULATION_COMPLETED',
+						'EXECUTION_SUCCEEDED',
+						'EXECUTION_FAILED'
 					)
 				),
 				event_timestamp TEXT NOT NULL,
@@ -173,6 +185,25 @@ def get_connection() -> sqlite3.Connection:
 			simulated_at TEXT NOT NULL
 		);
 
+		CREATE TABLE IF NOT EXISTS command_metadata (
+			command_id TEXT PRIMARY KEY REFERENCES commands(command_id),
+			agent_id TEXT NOT NULL,
+			requested_by TEXT NOT NULL,
+			parameters_json TEXT NOT NULL,
+			reason_code TEXT NOT NULL,
+			reason TEXT NOT NULL,
+			created_at TEXT NOT NULL,
+			expires_at TEXT
+		);
+
+		CREATE TABLE IF NOT EXISTS execution_results (
+			command_id TEXT PRIMARY KEY REFERENCES commands(command_id),
+			gateway_mode TEXT NOT NULL,
+			status TEXT NOT NULL CHECK (status IN ('EXECUTED', 'FAILED')),
+			result_json TEXT NOT NULL,
+			executed_at TEXT NOT NULL
+		);
+
 		CREATE TABLE IF NOT EXISTS audit_events (
 			event_id TEXT PRIMARY KEY,
 			command_id TEXT NOT NULL REFERENCES commands(command_id),
@@ -182,7 +213,9 @@ def get_connection() -> sqlite3.Connection:
 					'COMMAND_DECISION',
 					'APPROVAL_GRANTED',
 					'APPROVAL_REJECTED',
-					'SIMULATION_COMPLETED'
+					'SIMULATION_COMPLETED',
+					'EXECUTION_SUCCEEDED',
+					'EXECUTION_FAILED'
 				)
 			),
 			event_timestamp TEXT NOT NULL,
@@ -206,6 +239,13 @@ def get_connection() -> sqlite3.Connection:
 	if "target" not in command_columns:
 		connection.execute(
 			"ALTER TABLE commands ADD COLUMN target TEXT NOT NULL DEFAULT ''"
+		)
+	metadata_columns = {
+		row["name"] for row in connection.execute("PRAGMA table_info(command_metadata)")
+	}
+	if "expires_at" not in metadata_columns:
+		connection.execute(
+			"ALTER TABLE command_metadata ADD COLUMN expires_at TEXT"
 		)
 	try:
 		if not _rebuild_legacy_audit_events(connection):

@@ -1,9 +1,9 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from uuid import UUID
 
 from app.core.config import get_safety_configuration
 from app.repositories.approval_repository import get_decision
-from app.repositories.command_repository import get_command
+from app.repositories.command_repository import get_command, get_command_summary
 from app.schemas.safety import (
 	ExecutionEligibilityResult,
 	SafetyConfiguration,
@@ -12,6 +12,9 @@ from app.services.audit_service import record_fsm_decision, record_safety_block
 from app.services.heartbeat_service import get_latest_heartbeat
 from app.services.motor_fsm_service import evaluate_motor_transition
 from app.services.safety_service import evaluate_safety
+
+
+FSM_GOVERNED_TARGETS = frozenset({"motor-01", "pump-02"})
 
 
 def _blocked(reason_code: str, reason: str) -> ExecutionEligibilityResult:
@@ -51,6 +54,19 @@ def evaluate_execution_eligibility(
 				"COMMAND_NOT_APPROVED",
 				"A command awaiting review cannot already have an approval record.",
 			)
+		summary = get_command_summary(command_id)
+		if summary is not None and summary.expires_at is not None:
+			expires_at = (
+				summary.expires_at.replace(tzinfo=timezone.utc)
+				if summary.expires_at.tzinfo is None
+				else summary.expires_at
+			)
+			evaluation_time = now or datetime.now(timezone.utc)
+			if evaluation_time >= expires_at:
+				return _blocked(
+					"APPROVAL_EXPIRED",
+					"The command review window has expired before operator approval.",
+				)
 		return _blocked("APPROVAL_PENDING", "The command is awaiting operator approval.")
 
 	if command.status == "ALLOW":
@@ -98,7 +114,7 @@ def evaluate_execution_eligibility(
 		record_safety_block(command_id, safety_result.reason_code, safety_result.reason)
 		return _blocked(reason_code, safety_result.reason)
 
-	if command.target == "motor-01" and command.action.strip().casefold() != "inspect":
+	if command.target in FSM_GOVERNED_TARGETS and command.action.strip().casefold() != "inspect":
 		if device_state is None:
 			return _blocked(
 				"SAFETY_GATE_DEVICE_STATE_MISSING",

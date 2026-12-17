@@ -149,3 +149,26 @@ def get_operator_device_assignments(
 		)
 	finally:
 		connection.close()
+
+
+def is_registered_device(device_id: str) -> bool:
+	"""Return True if device_id is assigned to an operator or has persisted device state."""
+	try:
+		validated = _validate_device_id(device_id)
+	except OperatorDeviceRepositoryError:
+		return False
+
+	connection = get_connection()
+	try:
+		row = connection.execute(
+			"""
+			SELECT 1 FROM operator_device_assignments WHERE device_id = ?
+			UNION
+			SELECT 1 FROM device_states WHERE device_id = ?
+			LIMIT 1
+			""",
+			(validated, validated),
+		).fetchone()
+		return row is not None
+	finally:
+		connection.close()
