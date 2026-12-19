@@ -16,6 +16,8 @@ class AuditEventResponse(BaseModel):
 		"APPROVAL_GRANTED",
 		"APPROVAL_REJECTED",
 		"SIMULATION_COMPLETED",
+		"EXECUTION_SUCCEEDED",
+		"EXECUTION_FAILED",
 	]
 	timestamp: datetime
 	actor_id: str | None

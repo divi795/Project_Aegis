@@ -1,4 +1,5 @@
 from functools import lru_cache
+from typing import Literal
 
 from pydantic import Field, SecretStr, ValidationError, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -9,6 +10,7 @@ from app.schemas.safety import SafetyConfiguration
 class ApplicationSettings(BaseSettings):
 	model_config = SettingsConfigDict(
 		env_prefix="AEGIS_SAFETY_",
+		env_file=".env",
 		env_ignore_empty=True,
 		extra="ignore",
 	)
@@ -18,9 +20,21 @@ class ApplicationSettings(BaseSettings):
 	maximum_state_age_seconds: float | None = None
 
 
+class CommandSettings(BaseSettings):
+	model_config = SettingsConfigDict(
+		env_prefix="AEGIS_COMMAND_",
+		env_file=".env",
+		env_ignore_empty=True,
+		extra="ignore",
+	)
+
+	review_expiry_seconds: float = Field(default=900.0, gt=0)
+
+
 class AuthenticationSettings(BaseSettings):
 	model_config = SettingsConfigDict(
 		env_prefix="AEGIS_AUTH_",
+		env_file=".env",
 		env_ignore_empty=True,
 		extra="ignore",
 	)
@@ -55,14 +69,61 @@ class AuthenticationSettings(BaseSettings):
 		return self
 
 
+class GatewaySettings(BaseSettings):
+	model_config = SettingsConfigDict(
+		env_prefix="AEGIS_GATEWAY_",
+		env_file=".env",
+		env_ignore_empty=True,
+		extra="ignore",
+	)
+
+	mode: Literal["simulated", "nodemcu_http"] = "simulated"
+	nodemcu_base_url: str | None = None
+	nodemcu_shared_secret: SecretStr | None = None
+	request_timeout_seconds: float = Field(default=3.0, gt=0)
+
+
+class CorsSettings(BaseSettings):
+	model_config = SettingsConfigDict(
+		env_prefix="AEGIS_CORS_",
+		env_file=".env",
+		env_ignore_empty=True,
+		extra="ignore",
+	)
+
+	allow_origins: str = (
+		"http://localhost:3000,http://127.0.0.1:3000,"
+		"http://localhost:5173,http://127.0.0.1:5173"
+	)
+
+	@property
+	def origins_list(self) -> list[str]:
+		return [origin.strip() for origin in self.allow_origins.split(",") if origin.strip()]
+
+
 @lru_cache
 def get_settings() -> ApplicationSettings:
 	return ApplicationSettings()
 
 
 @lru_cache
+def get_command_settings() -> CommandSettings:
+	return CommandSettings()
+
+
+@lru_cache
 def get_auth_settings() -> AuthenticationSettings:
 	return AuthenticationSettings()
+
+
+@lru_cache
+def get_gateway_settings() -> GatewaySettings:
+	return GatewaySettings()
+
+
+@lru_cache
+def get_cors_settings() -> CorsSettings:
+	return CorsSettings()
 
 
 def get_safety_configuration(

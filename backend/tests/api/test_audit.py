@@ -11,6 +11,7 @@ from uuid import UUID
 
 from app.db.session import get_connection
 from app.main import app
+from app.repositories.operator_device_repository import assign_device_to_operator
 from tests.api.auth_helpers import (
 	create_test_operator,
 	start_test_authentication,
@@ -35,6 +36,7 @@ class AuditApiTests(unittest.TestCase):
 			"audit-test-operator",
 			("requester", "approver", "auditor"),
 		)
+		assign_device_to_operator(self.operator_id, "line-01")
 
 	def tearDown(self) -> None:
 		stop_test_authentication(self._auth_environment)

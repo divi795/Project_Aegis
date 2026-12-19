@@ -1,56 +1,33 @@
-# Project Aegis - Frontend UI Dashboard
-**Team Role:** Member 2 – Frontend UI Dashboard, Command Input, ALLOW/DENY/REVIEW Display, Operator Approval/Rejection Interface & IoT Monitoring
+# Project Aegis — Frontend UI Dashboard
+
+Supervisory SCADA / HMI console built with **Vite + React 18 + Tailwind CSS + Lucide Icons**.
 
 ---
 
-## 🚀 Quick Start (Instant Run)
+## Quick Start
 
-### Option 1: Zero-Setup Instant Run (No Node or npm required)
-Simply serve the `frontend` folder using Python or open `index.html` directly in your browser:
 ```powershell
-cd "D:\Projects\Project_Aegis\frontend"
-python -m http.server 3000
-```
-Open your browser at: **`http://localhost:3000`**
-
-### Option 2: Running with Vite Dev Server (Optional)
-If you have Node.js installed:
-```powershell
-cd "D:\Projects\Project_Aegis\frontend"
+cd frontend
 npm install
 npm run dev
 ```
 
----
+Open `http://localhost:3000` in your browser.  
+`vite.config.js` automatically proxies `/api/*` and `/health` to the FastAPI backend at `http://localhost:8000`.
 
-## 🔗 Connected Backend Endpoints (Member 1 Integration)
+### Production Build
 
-The dashboard connects directly to the FastAPI backend running at `http://localhost:8000`:
-
-| Endpoint | Method | Purpose in UI |
-| :--- | :--- | :--- |
-| `/health` | `GET` | Live backend connectivity indicator in the top header. |
-| `/api/v1/commands` | `POST` | Ingests AI agent commands (`inspect`, `start`, `stop`, `set`, etc.). |
-| `/api/v1/approvals/{command_id}` | `POST` | Operator Human-in-the-Loop decision (`APPROVE` or `REJECT`). |
-| `/api/v1/approvals/{command_id}` | `GET` | Retrieves decision record for a command. |
-| `/api/v1/commands/{command_id}/simulate` | `POST` | Triggers execution eligibility & safety guard simulation. |
-| `/api/v1/devices/{device_id}/state` | `GET` | Live telemetry polling for `motor-01` (running state, temperature). |
-| `/api/v1/devices/{device_id}/state` | `POST` | Simulates/reports telemetry state changes to the backend. |
-| `/api/v1/audit/{command_id}` | `GET` | Fetches append-only SQLite audit events for the command. |
+```powershell
+npm run build
+npm run preview
+```
 
 ---
 
-## 👥 Hackathon Team Collaboration Matrix
+## Features
 
-- **To Member 1 (FastAPI & Endpoints)**:
-  - CORS middleware is enabled in `backend/app/main.py`.
-  - Frontend auto-polls `GET /health` and `GET /api/v1/devices/motor-01/state`.
-- **To Member 3 (Cybersecurity & Validation)**:
-  - Strict JSON schema is enforced on `CommandRequest` (`agent_id`, `action`, `target`, `parameters`, `requested_by`).
-  - Unsupported actions trigger deterministic `DENY` (`UNKNOWN_OR_UNSUPPORTED_ACTION`).
-- **To Member 4 (Policy Engine & IoT)**:
-  - Read-only action `inspect` triggers `ALLOW`.
-  - State-changing actions (`start`, `stop`, `set`) trigger `REVIEW` and route to Operator Console.
-  - Simulation guard (`POST /simulate`) tests device temperature safety envelope and motor FSM transitions.
-- **To Member 5 (Database, Audit & Testing)**:
-  - Audit trail viewer streams records from the SQLite append-only audit table.
+- **Real JWT Operator Authentication** (`src/components/LoginModal.jsx`): Authenticates against `POST /api/v1/auth/token` and `GET /api/v1/auth/me`, with quick-fill buttons for the demo accounts created by `python -m app.cli.seed_demo`.
+- **Authoritative Gatekeeper Console** (`src/App.jsx`): Dispatches commands (`POST /api/v1/commands`), reads server-computed `ALLOW` / `DENY` / `REVIEW` verdicts, manages Human-in-the-Loop approvals, runs dry-run safety simulations (`POST /simulate`), and executes commands against the configured gateway (`POST /execute`).
+- **SCADA Digital Twin & Fault Simulator** (`src/components/DeviceTwinCard.jsx`): Polls assigned devices (`GET /api/v1/devices`), renders live motor rotor/temperature/E-stop state, and includes one-click fault injection presets (`Overheat`, `Trip E-Stop`, `Disconnect`, `Nominal`, etc.) via `POST /api/v1/devices/{device_id}/simulate-fault`.
+- **API Inspector & SQLite Audit Vault**: Inspects every live HTTP request/response/latency and queries persisted audit logs (`GET /api/v1/audit`).
+- **Operator Admin Panel** (`src/components/OperatorAdminPanel.jsx`): Visible to `operator_admin` users to create operators, toggle active status, and bind devices.

@@ -3,6 +3,10 @@ from typing import Annotated
 from fastapi import Depends, HTTPException, Security, status
 from fastapi.security import OAuth2PasswordBearer
 
+from app.repositories.operator_device_repository import (
+	OperatorDeviceRepositoryError,
+	is_device_assigned_to_operator,
+)
 from app.services.auth_service import (
 	AuthenticationServiceError,
 	OperatorPrincipal,
@@ -14,7 +18,9 @@ oauth2_scheme = OAuth2PasswordBearer(
 	scopes={
 		"commands:submit": "Submit commands.",
 		"commands:approve": "Approve or reject commands.",
-		"simulation:run": "Run command simulations.",
+		"simulation:run": "Run command simulations and execute eligible commands.",
+		"device_state:read": "Read assigned device telemetry.",
+		"telemetry:write": "Report assigned device telemetry.",
 		"audit:read": "Read command audit records.",
 		"operators:manage": "Manage operator accounts and roles.",
 	},
@@ -73,3 +79,32 @@ def require_permission(permission: str):
 		return operator
 
 	return permission_dependency
+
+
+def require_any_permission(*permissions: str):
+	def permission_dependency(
+		operator: Annotated[
+			OperatorPrincipal,
+			Security(get_current_operator, scopes=list(permissions)),
+		],
+	) -> OperatorPrincipal:
+		if not any(operator.has_permission(permission) for permission in permissions):
+			raise HTTPException(
+				status_code=status.HTTP_403_FORBIDDEN,
+				detail="The authenticated operator lacks any required permission.",
+			)
+		return operator
+
+	return permission_dependency
+
+
+def ensure_device_assigned(operator: OperatorPrincipal, device_id: str) -> None:
+	try:
+		assigned = is_device_assigned_to_operator(operator.operator_id, device_id)
+	except OperatorDeviceRepositoryError:
+		assigned = False
+	if not assigned:
+		raise HTTPException(
+			status_code=status.HTTP_403_FORBIDDEN,
+			detail="The operator is not assigned to this device.",
+		)

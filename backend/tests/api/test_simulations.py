@@ -319,33 +319,57 @@ class SimulationApiTests(unittest.TestCase):
 		self.assertEqual(stop_events[-2].decision, "ALLOW")
 		self.assertEqual(stop_events[-2].reason_code, "FSM_TRANSITION_ALLOWED")
 
-	def test_motor_invalid_transitions_and_unsupported_actions_are_blocked(self) -> None:
+	def test_motor_invalid_transitions_are_blocked_and_control_actions_allowed(self) -> None:
 		base_timestamp = datetime.now(timezone.utc) - timedelta(seconds=100)
-		for index, (action, motor_running, expected_code) in enumerate((
-			("start", True, "FSM_INVALID_TRANSITION"),
-			("stop", False, "FSM_INVALID_TRANSITION"),
-			("configure", False, "FSM_UNSUPPORTED_ACTION"),
-		)):
-			with self.subTest(action=action, motor_running=motor_running):
-				command_id, target = self.create_command(action, target="motor-01")
-				self.approve_command(command_id)
-				self.post_state(
-					target,
-					motor_running=motor_running,
-					timestamp=base_timestamp + timedelta(seconds=index),
-				)
+		offset = 0
+		for target in ("motor-01", "pump-02"):
+			for action, motor_running, expected_code in (
+				("start", True, "FSM_INVALID_TRANSITION"),
+				("stop", False, "FSM_INVALID_TRANSITION"),
+			):
+				with self.subTest(target=target, action=action, motor_running=motor_running):
+					command_id, _ = self.create_command(action, target=target)
+					self.approve_command(command_id)
+					self.post_state(
+						target,
+						motor_running=motor_running,
+						timestamp=base_timestamp + timedelta(seconds=offset),
+					)
+					offset += 1
 
-				status_code, response = self.request(
-					"POST", f"/api/v1/commands/{command_id}/simulate"
-				)
+					status_code, response = self.request(
+						"POST", f"/api/v1/commands/{command_id}/simulate"
+					)
 
-				self.assertEqual(status_code, 409)
-				self.assertEqual(response["detail"]["code"], expected_code)
-				self.assertIsNone(get_simulation(UUID(command_id)))
-				event = get_events_for_command(UUID(command_id))[-1]
-				self.assertEqual(event.event_type, "COMMAND_DECISION")
-				self.assertEqual(event.decision, "DENY")
-				self.assertEqual(event.reason_code, expected_code)
+					self.assertEqual(status_code, 409)
+					self.assertEqual(response["detail"]["code"], expected_code)
+					self.assertIsNone(get_simulation(UUID(command_id)))
+					event = get_events_for_command(UUID(command_id))[-1]
+					self.assertEqual(event.event_type, "COMMAND_DECISION")
+					self.assertEqual(event.decision, "DENY")
+					self.assertEqual(event.reason_code, expected_code)
+
+			for action in ("reset", "set", "configure", "enable", "disable"):
+				with self.subTest(target=target, action=action, motor_running=False):
+					command_id, _ = self.create_command(action, target=target)
+					self.approve_command(command_id)
+					self.post_state(
+						target,
+						motor_running=False,
+						timestamp=base_timestamp + timedelta(seconds=offset),
+					)
+					offset += 1
+
+					status_code, response = self.request(
+						"POST", f"/api/v1/commands/{command_id}/simulate"
+					)
+
+					self.assertEqual(status_code, 200)
+					self.assertEqual(response["status"], "SIMULATED")
+					events = get_events_for_command(UUID(command_id))
+					self.assertEqual(events[-2].decision, "ALLOW")
+					self.assertEqual(events[-2].reason_code, "FSM_TRANSITION_ALLOWED")
+					self.assertEqual(events[-1].event_type, "SIMULATION_COMPLETED")
 
 	def test_pending_rejected_denied_and_unknown_commands_are_blocked(self) -> None:
 		pending_id, pending_target = self.create_command()

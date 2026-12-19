@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 from uuid import UUID
 
-from app.core.config import get_auth_settings
+from app.core.config import get_auth_settings, get_settings
 from app.main import app
 from app.repositories.audit_repository import get_events_for_command
 from app.repositories.device_state_repository import get_latest_device_state
@@ -39,6 +39,7 @@ class BusinessRouteAuthorizationTests(unittest.TestCase):
 			},
 		)
 		self._database_environment.start()
+		get_settings.cache_clear()
 		self._auth_environment = start_test_authentication()
 		self.accounts: dict[str, UUID] = {}
 		self.tokens: dict[str, str] = {}
@@ -49,6 +50,7 @@ class BusinessRouteAuthorizationTests(unittest.TestCase):
 
 	def tearDown(self) -> None:
 		get_auth_settings.cache_clear()
+		get_settings.cache_clear()
 		stop_test_authentication(self._auth_environment)
 		self._database_environment.stop()
 		self._temporary_directory.cleanup()
@@ -292,7 +294,27 @@ class BusinessRouteAuthorizationTests(unittest.TestCase):
 		self.assertEqual(post_status, 403)
 		self.assertEqual(get_latest_device_state(device_id), before_revoke)
 
+	def test_simulate_requires_device_assignment(self) -> None:
+		assign_device_to_operator(self.accounts["simulator"], "assigned-sim-device")
+		assign_device_to_operator(self.accounts["requester"], "unassigned-sim-device")
+
+		cmd_status, cmd_body = self.request(
+			"POST",
+			"/api/v1/commands",
+			self.command_payload("inspect", target="unassigned-sim-device"),
+			token=self.tokens["requester"],
+		)
+		self.assertEqual(cmd_status, 202)
+
+		sim_status, _ = self.request(
+			"POST",
+			f"/api/v1/commands/{cmd_body['command_id']}/simulate",
+			token=self.tokens["simulator"],
+		)
+		self.assertEqual(sim_status, 403)
+
 	def test_read_approval_requires_approver_permission(self) -> None:
+		assign_device_to_operator(self.accounts["simulator"], "approval-read-device")
 		command_status, command_response = self.request(
 			"POST",
 			"/api/v1/commands",
